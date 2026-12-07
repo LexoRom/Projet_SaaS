@@ -1,6 +1,6 @@
 // Cherche les incohérences directement dans la base (MongoDB n'a pas de clés étrangères).
-//   docker compose cp tests/integrity.js mongo:/tmp/integrity.js
-//   docker compose exec mongo mongosh --quiet taskflow /tmp/integrity.js
+//   docker compose cp tests/integrity.js mongos:/tmp/integrity.js
+//   docker compose exec mongos mongosh --quiet taskflow /tmp/integrity.js
 (() => {
   const ids = (docs) => new Set(docs.map((d) => String(d._id)));
   const companies = ids(db.companies.find({}, { _id: 1 }).toArray());

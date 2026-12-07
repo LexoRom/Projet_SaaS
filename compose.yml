@@ -1,3 +1,6 @@
+# Regestion, partie II : cluster MongoDB shardé et répliqué.
+# 3 serveurs de configuration + 2 shards de 3 membres + 1 routeur mongos.
+#
 # Nom explicite : Compose ne le déduit pas du dossier, et les volumes sont préfixés « taskflow_ ».
 name: taskflow
 
@@ -6,47 +9,148 @@ x-database-env: &database-env
   MONGO_DB: ${MONGO_DB}
   MONGO_WRITE_CONCERN: ${MONGO_WRITE_CONCERN}
 
-services:
-  mongo:
-    image: mongo:8.0
-    command: ["--replSet", "rs0", "--bind_ip_all"]
-    volumes:
-      - mongo_data:/data/db
-      - mongo_config:/data/configdb
-    # Le contrôle de santé initialise le replica set au premier démarrage (code 94 :
-    # « pas encore initialisé »), puis attend que le nœud soit primaire.
-    healthcheck:
-      test:
-        - CMD
-        - mongosh
-        - --quiet
-        - --eval
-        - >-
-          try { rs.status() } catch (e) { if (e.code !== 94) throw e;
-          rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongo:27017' }] }) }
-          if (!db.hello().isWritablePrimary) quit(1)
-      interval: 5s
-      timeout: 10s
-      retries: 30
-      start_period: 10s
-    restart: unless-stopped
+x-healthcheck: &healthcheck
+  interval: 15s
+  timeout: 10s
+  retries: 20
+  start_period: 30s
+  start_interval: 3s
 
-  # Collections, validateurs, index et données de démonstration. S'exécute puis s'arrête.
+# Base commune des nœuds MongoDB. L'image déclare deux volumes : /data/configdb, inutilisé,
+# est monté en mémoire pour ne pas créer de volume anonyme.
+x-mongo: &mongo
+  image: mongo:8.0
+  tmpfs: [/data/configdb]
+  networks: [data]
+  restart: unless-stopped
+
+x-configsvr: &configsvr
+  <<: *mongo
+  command: >-
+    mongod --configsvr --replSet cfgrs --port 27019 --dbpath /data/db --bind_ip_all
+    --wiredTigerCacheSizeGB ${MONGO_CACHE_GB} --oplogSize ${MONGO_OPLOG_MB}
+  healthcheck:
+    <<: *healthcheck
+    test: ["CMD", "mongosh", "--quiet", "--port", "27019", "--eval", "db.adminCommand('ping')"]
+
+x-shard1: &shard1
+  <<: *mongo
+  command: >-
+    mongod --shardsvr --replSet shard1rs --port 27018 --bind_ip_all
+    --wiredTigerCacheSizeGB ${MONGO_CACHE_GB} --oplogSize ${MONGO_OPLOG_MB}
+  healthcheck: &shard-healthcheck
+    <<: *healthcheck
+    test: ["CMD", "mongosh", "--quiet", "--port", "27018", "--eval", "db.adminCommand('ping')"]
+
+x-shard2: &shard2
+  <<: *mongo
+  command: >-
+    mongod --shardsvr --replSet shard2rs --port 27018 --bind_ip_all
+    --wiredTigerCacheSizeGB ${MONGO_CACHE_GB} --oplogSize ${MONGO_OPLOG_MB}
+  healthcheck: *shard-healthcheck
+
+# Conteneurs d'initialisation : un script mongosh, puis arrêt.
+x-init: &init
+  image: mongo:8.0
+  volumes:
+    - ./cluster:/cluster:ro
+  # mongosh écrit son historique dans /data/db : le dossier doit être accessible en écriture.
+  tmpfs: ["/data/db:mode=1777", /data/configdb]
+  networks: [data]
+  restart: "no"
+
+services:
+  # ---------- Serveurs de configuration (replica set cfgrs) ----------
+  cfg1:
+    <<: *configsvr
+    volumes: [cfg1_data:/data/db]
+  cfg2:
+    <<: *configsvr
+    volumes: [cfg2_data:/data/db]
+  cfg3:
+    <<: *configsvr
+    volumes: [cfg3_data:/data/db]
+
+  # ---------- Shard 1 (replica set shard1rs) ----------
+  shard1-a:
+    <<: *shard1
+    volumes: [shard1a_data:/data/db]
+  shard1-b:
+    <<: *shard1
+    volumes: [shard1b_data:/data/db]
+  shard1-c:
+    <<: *shard1
+    volumes: [shard1c_data:/data/db]
+
+  # ---------- Shard 2 (replica set shard2rs) ----------
+  shard2-a:
+    <<: *shard2
+    volumes: [shard2a_data:/data/db]
+  shard2-b:
+    <<: *shard2
+    volumes: [shard2b_data:/data/db]
+  shard2-c:
+    <<: *shard2
+    volumes: [shard2c_data:/data/db]
+
+  # 1. Initialise les trois replica sets et attend leurs primaires.
+  rs-init:
+    <<: *init
+    command: ["mongosh", "--nodb", "--quiet", "/cluster/rs-init.js"]
+    depends_on:
+      cfg1: { condition: service_healthy }
+      cfg2: { condition: service_healthy }
+      cfg3: { condition: service_healthy }
+      shard1-a: { condition: service_healthy }
+      shard1-b: { condition: service_healthy }
+      shard1-c: { condition: service_healthy }
+      shard2-a: { condition: service_healthy }
+      shard2-b: { condition: service_healthy }
+      shard2-c: { condition: service_healthy }
+
+  # ---------- Routeur : point d'entrée unique du cluster ----------
+  mongos:
+    <<: *mongo
+    # Le routeur ne stocke rien : aucun volume, même anonyme.
+    tmpfs: ["/data/db:mode=1777", /data/configdb]
+    command: ["mongos", "--configdb", "cfgrs/cfg1:27019,cfg2:27019,cfg3:27019", "--port", "27017", "--bind_ip_all"]
+    environment:
+      MONGO_DB: ${MONGO_DB}
+    volumes:
+      # Scripts de démonstration (réplication et répartition).
+      - ./scripts:/scripts:ro
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+    depends_on:
+      rs-init: { condition: service_completed_successfully }
+
+  # 2. Ajoute les deux shards et sharde les collections (encore vides).
+  sharding-init:
+    <<: *init
+    command: ["mongosh", "--nodb", "--quiet", "/cluster/sharding-init.js"]
+    environment:
+      MONGO_DB: ${MONGO_DB}
+    depends_on:
+      mongos: { condition: service_healthy }
+
+  # 3. Validateurs, index et données de démonstration. S'exécute puis s'arrête.
   seed:
-    image: taskflow-app:1.0
+    image: taskflow-app:2.0
     pull_policy: never
     command: ["node", "src/seed.js"]
     environment:
       <<: *database-env
       SEED_ENABLED: ${SEED_ENABLED}
       SEED_DEMO_PASSWORD: ${SEED_DEMO_PASSWORD}
+    networks: [data]
     depends_on:
-      mongo:
-        condition: service_healthy
+      sharding-init: { condition: service_completed_successfully }
     restart: "no"
 
+  # 4. Application, identique à la partie I : seule MONGO_URI a changé.
   app:
-    image: taskflow-app:1.0
+    image: taskflow-app:2.0
     build: .
     environment:
       <<: *database-env
@@ -54,11 +158,13 @@ services:
       JWT_SECRET: ${JWT_SECRET}
     ports:
       - "127.0.0.1:${APP_PORT}:${PORT}"
+    volumes:
+      # Sonde de disponibilité des démonstrations de panne (inutile à l'application).
+      - ./scripts:/scripts:ro
+    networks: [front, data]
     depends_on:
-      mongo:
-        condition: service_healthy
-      seed:
-        condition: service_completed_successfully
+      mongos: { condition: service_healthy }
+      seed: { condition: service_completed_successfully }
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:$$PORT/api/health || exit 1"]
       interval: 10s
@@ -66,6 +172,20 @@ services:
       retries: 6
     restart: unless-stopped
 
+networks:
+  # Seul réseau relié à la machine hôte : l'application y publie son port.
+  front:
+  # Réseau interne, sans accès extérieur : tout le trafic MongoDB.
+  data:
+    internal: true
+
 volumes:
-  mongo_data:
-  mongo_config:
+  cfg1_data:
+  cfg2_data:
+  cfg3_data:
+  shard1a_data:
+  shard1b_data:
+  shard1c_data:
+  shard2a_data:
+  shard2b_data:
+  shard2c_data:

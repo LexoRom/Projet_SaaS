@@ -1,10 +1,10 @@
-# Regestion : gestion de projet SaaS multi-entreprises (partie I)
+# Regestion : gestion de projet SaaS multi-entreprises (partie II)
 
-Application web de gestion de projet inspirée de Trello : entreprises isolées les unes des autres, utilisateurs, projets, tâches et tableau Kanban. Node.js 22, Express, React et MongoDB 8.0.
+Application web de gestion de projet inspirée de Trello : entreprises isolées les unes des autres, utilisateurs, projets, tâches et tableau Kanban. Node.js 22, Express, React et MongoDB 8.0 en **cluster répliqué et shardé**. Les fonctionnalités et le code de l'application sont ceux de la partie I.
 
 ## Prérequis
 
-Docker et Docker Compose uniquement. Au premier lancement, une connexion Internet est nécessaire pour télécharger les images et les dépendances.
+Docker (avec Docker Compose) uniquement, et environ 4 Go de mémoire alloués à Docker. Au premier lancement, une connexion Internet est nécessaire pour télécharger les images et les dépendances.
 
 ## Démarrage
 
@@ -14,17 +14,24 @@ Docker et Docker Compose uniquement. Au premier lancement, une connexion Interne
 docker compose up -d --build
 ```
 
-Puis ouvrir <http://localhost:8080>.
+Puis ouvrir <http://localhost:8080>. Le premier démarrage prend une à deux minutes (hors téléchargements). Aucune autre commande n'est nécessaire.
 
-La commande démarre trois services dans cet ordre :
+La commande démarre, dans cet ordre :
 
 | Service | Rôle |
 |---|---|
-| `mongo` | MongoDB 8.0 en replica set à un nœud (`rs0`), initialisé automatiquement |
-| `seed` | Crée les collections, les validateurs et les index, insère les données de démonstration, puis **s'arrête** (état `Exited (0)` normal) |
+| `cfg1`, `cfg2`, `cfg3` | Serveurs de configuration (replica set `cfgrs`) |
+| `shard1-a`, `-b`, `-c` | Shard 1 (replica set `shard1rs`) |
+| `shard2-a`, `-b`, `-c` | Shard 2 (replica set `shard2rs`) |
+| `rs-init` | Initialise les trois replica sets, puis **s'arrête** |
+| `mongos` | Routeur : seul point d'entrée de l'application |
+| `sharding-init` | Ajoute les shards et sharde les collections, puis **s'arrête** |
+| `seed` | Crée les validateurs et les index, insère les données de démonstration, puis **s'arrête** |
 | `app` | API REST et interface web |
 
-Relancer la commande ne crée pas de doublons.
+L'état `Exited (0)` de `rs-init`, `sharding-init` et `seed` est normal. Relancer la commande ne crée pas de doublons.
+
+Si la partie I tourne encore sous le même nom de projet, l'ancien conteneur `mongo` est signalé comme orphelin : ses données restent intactes dans leurs propres volumes.
 
 ## Comptes de démonstration
 
@@ -39,7 +46,7 @@ Le mot de passe de tous les comptes est la valeur de `SEED_DEMO_PASSWORD` dans l
 | Globex | `gina@globex.test` | Propriétaire |
 | Globex | `hector@globex.test` | Membre |
 
-Le seed crée 30 entreprises au total, pour que la répartition entre shards soit visible en partie II.
+Le seed crée 30 entreprises au total, pour que la répartition entre shards soit visible.
 
 On peut aussi inscrire une nouvelle entreprise depuis l'écran de connexion.
 
@@ -59,24 +66,78 @@ Seul un membre d'un projet peut se voir assigner une de ses tâches. Les changem
 
 Se connecter avec `alice@acme.test`, ouvrir un projet et copier son adresse. Se déconnecter, se connecter avec `gina@globex.test`, puis coller l'adresse : l'application répond « Projet introuvable ».
 
+## Démonstrations du cluster
+
+### Réplication : rôles et copies des données
+
+```powershell
+docker compose exec mongos mongosh --quiet /scripts/replication.js
+```
+
+Chaque replica set doit montrer 1 `PRIMARY` et 2 `SECONDARY`, avec les mêmes comptages sur les trois membres d'un shard.
+
+### Sharding : répartition et ciblage des requêtes
+
+```powershell
+docker compose exec mongos mongosh --quiet /scripts/sharding.js
+```
+
+Pour l'état complet du cluster :
+
+```powershell
+docker compose exec mongos mongosh --quiet --eval "sh.status()"
+```
+
+### Panne d'un primaire (automatisée, Windows)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\test-panne.ps1
+```
+
+Le script lance la sonde, arrête brutalement le primaire de `shard1rs`, le redémarre 30 s plus tard et affiche le bilan. Autres cibles : ajouter `-Jeu shard2rs` ou `-Jeu cfgrs`.
+
+### Panne d'un primaire (à la main, tout système)
+
+Dans un premier terminal, lancer la sonde pour 90 secondes :
+
+```powershell
+docker compose exec app node /scripts/sonde.mjs 90
+```
+
+Dans un second terminal, repérer le `PRIMARY` avec le script de réplication, puis l'arrêter (ici `shard1-a`) :
+
+```powershell
+docker compose kill shard1-a
+```
+
+Après une trentaine de secondes, le redémarrer :
+
+```powershell
+docker compose start shard1-a
+```
+
+Résultat attendu : les requêtes du shard touché attendent environ 10 s puis réussissent ; l'autre shard n'est pas affecté. Un conteneur arrêté par `kill` ne redémarre pas seul : penser au `start`.
+
 ## Configuration
 
 Tout se règle dans le fichier `.env`, sans modifier le code.
 
 | Variable | Rôle |
 |---|---|
-| `MONGO_URI` | Chaîne de connexion MongoDB complète |
+| `MONGO_URI` | Chaîne de connexion MongoDB (vers `mongos`) |
 | `MONGO_DB` | Nom de la base |
 | `MONGO_WRITE_CONCERN` | Acquittement des écritures (`majority`) |
+| `MONGO_CACHE_GB` | Cache mémoire de chaque nœud MongoDB (0.25 minimum) |
+| `MONGO_OPLOG_MB` | Taille de l'oplog de chaque nœud |
 | `PORT` | Port de l'application dans le conteneur |
 | `APP_PORT` | Port publié sur la machine |
 | `JWT_SECRET` | Clé de signature des sessions, 32 caractères minimum |
 | `SEED_ENABLED` | `true` pour insérer les données de démonstration |
 | `SEED_DEMO_PASSWORD` | Mot de passe des comptes de démonstration |
 
-Le fichier `.env` fourni contient des valeurs de démonstration, pour que l'application démarre sans configuration. En production, remplacer ces valeurs, ne pas versionner ce fichier, et servir l'application en HTTPS avec `COOKIE_SECURE=true`.
+Le fichier `.env` fourni contient des valeurs de démonstration, pour que l'application démarre sans configuration. En production, remplacer ces valeurs, ne pas versionner ce fichier, activer l'authentification MongoDB et TLS, et servir l'application en HTTPS avec `COOKIE_SECURE=true`.
 
-L'application n'est publiée que sur `127.0.0.1`. MongoDB n'est pas publié sur la machine.
+L'application n'est publiée que sur `127.0.0.1`. Aucun port MongoDB n'est publié sur la machine.
 
 ## Commandes utiles
 
@@ -86,16 +147,16 @@ L'application n'est publiée que sur `127.0.0.1`. MongoDB n'est pas publié sur 
 docker compose ps -a
 ```
 
-Journaux de l'application :
+Journaux de l'initialisation :
 
 ```powershell
-docker compose logs app
+docker compose logs rs-init sharding-init seed
 ```
 
-Console MongoDB :
+Console MongoDB (à travers le routeur) :
 
 ```powershell
-docker compose exec mongo mongosh taskflow
+docker compose exec mongos mongosh taskflow
 ```
 
 Arrêt, en conservant les données :
@@ -110,15 +171,16 @@ Arrêt et **suppression des données** de Regestion :
 docker compose down -v
 ```
 
-Le projet Compose est nommé `taskflow` et ses volumes commencent par `taskflow_` : il n'utilise ni ne supprime les données d'autres projets.
+`down -v` supprime les volumes du cluster ; ceux de la partie I ne sont pas touchés.
 
 ## Dépannage
 
 | Symptôme | Solution |
 |---|---|
 | `port is already allocated` | Changer `APP_PORT` dans `.env`, puis relancer |
+| Un nœud MongoDB redémarre en boucle ou le démarrage échoue | Vérifier la mémoire allouée à Docker, puis `docker compose logs <service>` |
 | Connexion refusée avec les comptes de démonstration | Le mot de passe est fixé au premier seed. Après l'avoir changé dans `.env`, réinitialiser avec `docker compose down -v` |
-| Réponse 503 | La base est indisponible. L'application se reconnecte seule quand elle revient |
+| Réponse 503 | Un shard n'a plus de primaire. L'application reprend seule quand la majorité de ses membres revient |
 
 ## Tests
 
@@ -132,20 +194,28 @@ node --test tests/api.test.mjs
 
 Ils créent leurs propres entreprises et les suppriment à la fin. Après plusieurs exécutions rapprochées, la limite d'essais de connexion peut s'activer ; `docker compose restart app` la réinitialise.
 
-Contrôle d'intégrité de la base, à copier puis exécuter dans le conteneur :
+Contrôle d'intégrité de la base, à copier puis exécuter dans le conteneur du routeur :
 
 ```powershell
-docker compose cp tests/integrity.js mongo:/tmp/integrity.js
+docker compose cp tests/integrity.js mongos:/tmp/integrity.js
 ```
 
 ```powershell
-docker compose exec mongo mongosh --quiet taskflow /tmp/integrity.js
+docker compose exec mongos mongosh --quiet taskflow /tmp/integrity.js
 ```
 
 ## Organisation du code
 
 ```text
 compose.yml, Dockerfile, .env
+cluster/
+  rs-init.js       initialisation des replica sets
+  sharding-init.js ajout des shards et clés de sharding
+scripts/
+  replication.js   démonstration de la réplication
+  sharding.js      démonstration de la répartition
+  sonde.mjs        sonde de disponibilité
+  test-panne.ps1   panne automatisée d'un primaire
 server/src/
   config.js       variables d'environnement
   db.js           connexion et transactions

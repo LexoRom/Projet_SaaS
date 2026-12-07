@@ -4,3 +4,5 @@
 *.zip
 .git
 tests
+cluster
+scripts

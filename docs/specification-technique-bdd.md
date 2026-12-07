@@ -346,7 +346,7 @@ Les noms des assignés sont résolus par l'application : elle charge une fois le
 |---|---|
 | Connexion entièrement définie par `MONGO_URI` | Passage au cluster sans modifier le code |
 | `companyId` dans chaque document métier, en tête de chaque filtre | Clé de sharding prête ; requêtes ciblées sur un shard |
-| Mises à jour unitaires des collections métier filtrées sur `{ companyId, _id }` | Écritures envoyées directement au bon shard. Exception : les écritures sur `accounts` par `{ companyId, userId }` ne contiennent pas sa clé de sharding (`_id`) ; elles sont rares et à vérifier en partie II |
+| Mises à jour unitaires des collections métier filtrées sur `{ companyId, _id }` | Écritures envoyées directement au bon shard. Exception : les écritures sur `accounts` par `{ companyId, userId }` ne contiennent pas sa clé de sharding (`_id`) ; elles sont rares. Vérifié en partie II : MongoDB 8.0 les accepte (écriture unitaire en transaction), voir la spécification de l’infrastructure, § 5.5 |
 | Aucun index unique hors `_id` | Sharding possible sans restructurer la base |
 | Replica set dès le départ, écritures `majority` | Mêmes transactions et même comportement que sur le cluster |
 | Seed idempotent dans un conteneur à part | Réutilisé tel quel par l'infrastructure distribuée |
