@@ -191,7 +191,7 @@ Les fichiers exécutés dans les conteneurs sont enregistrés avec des fins de l
 
 ## 7. Configuration de l'application
 
-Seul le fichier `.env` diffère de la partie I :
+Pour l'application, seule la configuration du fichier `.env` change par rapport à la partie I :
 
 ```dotenv
 # Partie I
@@ -215,7 +215,7 @@ Les tests sont regroupés dans `scripts/` : `replication.js` (T2), `sharding.js`
 | T2 | Copies multiples | `rs.status()` sur chaque shard ; même comptage `db.tasks.countDocuments()` lu sur chacun des 3 membres d'un shard ; `rs.printSecondaryReplicationInfo()` | 1 primaire et 2 secondaires ; comptages identiques ; retard proche de 0 s |
 | T3 | Répartition | `sh.status()` ; `db.tasks.getShardDistribution()` ; comptage direct sur chaque shard | Chunks et documents présents sur les deux shards |
 | T4 | Requêtes ciblées | `explain()` d'une requête avec `companyId`, puis d'une requête sans | `SINGLE_SHARD` dans le premier cas, `SHARD_MERGE` dans le second : justifie la clé |
-| T5 | Perte d'un primaire | Repérer le shard de l'entreprise de démo, arrêter son primaire (`docker compose stop`), envoyer une requête par seconde à l'API | Requêtes de ce shard en attente environ 10 s (ou erreurs 503), puis reprise seule ; les entreprises de l'autre shard ne sont pas touchées |
+| T5 | Perte d'un primaire | Créer une entreprise temporaire sur chaque shard, lire et écrire chaque seconde à travers l'API, arrêter brutalement un primaire (`docker compose kill`) | Requêtes de ce shard en attente environ 10 s (ou erreurs 503), puis reprise seule ; les entreprises de l'autre shard ne sont pas touchées |
 | T6 | Retour de l'ancien primaire | `docker compose start` du nœud arrêté | Il revient en secondaire et rattrape son retard |
 | T7 *(option)* | Perte de 2 membres sur 3 | Arrêter deux nœuds d'un shard | Plus de primaire : ce shard n'accepte plus d'écritures, l'autre continue. Illustre la règle de la majorité. |
 
